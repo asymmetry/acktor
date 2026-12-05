@@ -168,6 +168,7 @@ macro_rules! impl_encode_decode_for_vec {
             #[inline]
             fn decode(buf: Bytes, _ctx: Option<&dyn DecodeContext>) -> Result<Self, DecodeError> {
                 let message = <$msg as prost::Message>::decode(buf)?;
+                #[allow(unreachable_code)]
                 message
                     .values
                     .into_iter()

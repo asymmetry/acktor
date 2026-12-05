@@ -5,11 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use interprocess::local_socket::{
-    GenericNamespaced, ListenerOptions,
-    tokio::{RecvHalf, SendHalf, prelude::*},
-};
-use tokio_util::codec::{FramedRead, FramedWrite, length_delimited::LengthDelimitedCodec};
+use interprocess::local_socket::{GenericNamespaced, ListenerOptions, tokio::prelude::*};
+use tokio_util::codec::{Decoder, Framed, length_delimited::LengthDelimitedCodec};
 use tracing::info;
 
 use super::{IoFuture, IpcConnection, IpcListener};
@@ -63,19 +60,16 @@ impl IpcListener for PipeListener {
 #[derive(Debug)]
 pub struct PipeConnection {
     name: String,
-    tx: FramedWrite<SendHalf, LengthDelimitedCodec>,
-    rx: FramedRead<RecvHalf, LengthDelimitedCodec>,
+    framed: Framed<LocalSocketStream, LengthDelimitedCodec>,
 }
 
 impl PipeConnection {
     fn new(stream: LocalSocketStream, name: String) -> Self {
-        let (rx, tx) = stream.split();
         let codec = LengthDelimitedCodec::new();
 
         Self {
             name,
-            tx: FramedWrite::new(tx, codec.clone()),
-            rx: FramedRead::new(rx, codec),
+            framed: codec.framed(stream),
         }
     }
 }
@@ -94,17 +88,17 @@ impl IpcConnection for PipeConnection {
     }
 
     fn close(&mut self) -> IoFuture<'_, ()> {
-        self.tx.close().boxed()
+        SinkExt::<Bytes>::close(&mut self.framed).boxed()
     }
 
     fn send(&mut self, buf: Bytes) -> IoFuture<'_, ()> {
-        self.tx.send(buf).boxed()
+        self.framed.send(buf).boxed()
     }
 
     fn recv(&mut self) -> IoFuture<'_, Bytes> {
         async move {
             let frame = self
-                .rx
+                .framed
                 .next()
                 .await
                 .ok_or_else(|| Error::from(ErrorKind::ConnectionAborted))??;
