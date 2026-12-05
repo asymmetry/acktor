@@ -18,7 +18,7 @@ ahash = "0.8"
 bytes = "1.10"
 crossbeam-channel = "0.5"
 dashmap = "6.1"
-disqualified = "=1.1.0"
+disqualified = "1.1"
 futures-util = "0.3"
 interprocess = { version = "2.2", features = ["tokio"] }
 prost = "0.14"
@@ -43,7 +43,6 @@ tracing-test = "0.2"
 trybuild = "1.0"
 
 # workspace
-acktor = { version = "1.1", path = "./acktor", default-features = false }
+acktor = { version = "1.2", path = "./acktor", default-features = false }
 acktor-derive = { version = "1.1", path = "./acktor-derive", default-features = false }
-acktor-ipc = { version = "1.1", path = "./acktor-ipc", default-features = false }
 acktor-ipc-proto = { version = "1.1", path = "./acktor-ipc-proto", default-features = false }
