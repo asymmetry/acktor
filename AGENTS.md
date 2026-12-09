@@ -1,4 +1,4 @@
-# Project Notes for Claude
+# Acktor Repository Guide
 
 ## Workspace Layout
 
@@ -9,6 +9,7 @@ acktor/                  # workspace root
 │   │   ├── lib.rs
 │   │   ├── actor[.rs|/]       # actor trait, execution context trait, lifecycle hooks, identifier
 │   │   ├── context.rs         # default actor context implementation
+│   │   ├── drain.rs           # opt-in mailbox draining for Context and CronContext
 │   │   ├── message[.rs|/]     # message + handler + response traits and helper result types
 │   │   ├── address[.rs|/]     # actor handles, type-erased recipients, mailbox, send permits
 │   │   ├── envelope[.rs|/]    # type-erased message envelope dispatched into the mailbox
@@ -16,13 +17,13 @@ acktor/                  # workspace root
 │   │   ├── codec[.rs|/]       # wire-format encode/decode for IPC messages (feature: ipc)
 │   │   ├── error[.rs|/]       # framework-wide error types and reporting
 │   │   ├── stable_type_id.rs  # compilation-stable type identifier (feature: identifier)
-│   │   ├── cron.rs            # actor that runs a periodic task (feature: cron)
+│   │   ├── cron.rs            # CronActor trait and CronContext for periodic tasks (feature: cron)
 │   │   ├── observer.rs        # observer / subject pattern over actors (feature: observer)
 │   │   ├── supervisor.rs      # supervision events and supervisor wiring
 │   │   ├── signal.rs          # built-in stop / terminate control message
 │   │   └── utils[.rs|/]       # internal helpers shared across modules
 │   ├── examples/              # ring
-│   └── tests/                 # integration tests (gated by required-features)
+│   └── tests/                 # integration tests, some gated by required-features
 ├── acktor-derive/       # proc-macro crate: Message, MessageResponse, StableId, MessageId,
 │                        # Encode, Decode, RemoteAddressable derives + #[remote] attribute
 ├── acktor-ipc/          # interprocess communication
@@ -36,7 +37,7 @@ acktor/                  # workspace root
 │   │   ├── double_map[.rs|/]  # bi-keyed map used for indexing sessions
 │   │   └── error.rs           # IPC-layer error types
 │   ├── examples/              # pingpong
-│   └── tests/                 # integration tests (gated by required-features)
+│   └── tests/                 # feature-gated integration tests and a shared helper module
 ├── acktor-ipc-proto/    # prost-generated IPC wire protocol + helpers
 └── ipc-proto-gen/       # standalone build script that regenerates the prost code (excluded from workspace)
 ```
@@ -62,14 +63,14 @@ RUSTFLAGS="--cfg tokio_unstable" cargo build --workspace --all-features
 
 ## Key Design Decisions
 
-- Rust edition 2024, MSRV 1.89. No `async_trait` — uses RPITIT instead.
-- `Context<A>` is the default `ActorContext`; set `Actor::Context = Context<Self>`.
-- Actors are started via `Actor::start(label)` or `Actor::create(label, f)`, returning `(Address<A>, JoinHandle<()>)`.
-- `Address<A>` is an enum of `Local | Remote` (Remote variant only when feature `ipc` is enabled).
-- `Recipient<M, EP>` is a type-erased address for sending a single message type `M` to any actor.
-- Messages are sent through an `Envelope<A>` channel; `EnvelopeProxy` handles the type erasure.
+- The workspace uses Rust edition 2024 and declares an MSRV of 1.91. Async trait methods use return-position `impl Trait` in traits (RPITIT).
+- Set `type Context = Context<Self>` in an `Actor` implementation to use the standard context. Use `Context<Self, Drainable>` to opt into mailbox draining.
+- `Actor::start(label)` and `Actor::create(label, f)` return `Result<(Address<Self>, JoinHandle<()>), Self::Error>`.
+- `Address<A>` is a public struct wrapping a private enum with a `Local` variant and an IPC-gated `Remote` variant.
+- `Recipient<M, EP>` is a type-erased sender for one message type `M`. It can wrap an actor address or, for messages with a unit result, send to a standalone channel.
+- Local sends use an `Envelope<A>` mailbox channel, with `EnvelopeProxy` handling type erasure. Remote sends encode the message and send a `BinaryMessage` through the IPC proxy.
 - Default mailbox capacity is 8 (`DEFAULT_MAILBOX_CAPACITY`).
-- Actor panics in `pre_start`/`post_start`/`run_loop`/`post_stop` are caught with `catch_unwind`. Pre-start panics propagate to the caller of `start`/`create`; later panics terminate the actor and notify the supervisor (if any) via `SupervisionEvent::Panicked`.
+- The default `ActorContext` lifecycle catches and rethrows `pre_start` panics to the caller of `start` or `create`. It catches panics raised while polling the `post_start`, `run_loop`, and `post_stop` futures and attempts to send `SupervisionEvent::Panicked`. The event can be dropped if the supervisor's mailbox is full or closed. A synchronous panic while constructing one of those futures can unwind the task before supervision is notified.
 
 ## Feature Flags
 
@@ -79,7 +80,7 @@ Defaults: `derive`, `observer`, `cron`.
 
 | Feature              | Purpose                                                         |
 | -------------------- | --------------------------------------------------------------- |
-| `derive`             | Re-exports the derive macros from `acktor-derive`.              |
+| `derive`             | Enables macro re-exports from `acktor-derive`.                  |
 | `observer`           | Enables the observer module.                                    |
 | `cron`               | Enables the cron module.                                        |
 | `identifier`         | Enables stable type identifiers.                                |
@@ -87,6 +88,8 @@ Defaults: `derive`, `observer`, `cron`.
 | `prost-codec`        | Use an all-prost primitive codec instead of the zerocopy mix.   |
 | `bottleneck-warning` | Logs when an observer's mailbox is full.                        |
 | `tokio-tracing`      | Names actor tasks for `tokio-console` (needs `tokio_unstable`). |
+
+With `derive` enabled, `acktor` re-exports `Message` and `MessageResponse`. Add `identifier` for `StableId` and `MessageId`. Add `ipc` for `RemoteAddressable`, `#[remote]`, and `Encode` and `Decode` under `acktor::codec`.
 
 ### `acktor-derive`
 
@@ -101,6 +104,10 @@ Defaults: `derive`.
 | `derive`    | Re-exports the `#[remote]` attribute macro.    |
 | `pipe`      | Pipe transport (Unix sockets / Windows pipes). |
 | `websocket` | WebSocket transport.                           |
+
+### `acktor-ipc-proto`
+
+The crate has no default features. The `adaptor` feature enables `ActorAdaptor` for communicating with remote actors, primarily from WebAssembly environments.
 
 ## Derive Macros (`acktor_derive`)
 
